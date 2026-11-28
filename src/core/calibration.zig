@@ -131,6 +131,68 @@ pub const Calibrations = struct {
         try calibrations.save(io);
     }
 
+    /// Renames a roll's measurements on every scanner, keeping their factors and frame counts.
+    /// A failed save leaves the in-memory measurements unchanged.
+    pub fn renameRoll(calibrations: *Calibrations, io: Io, from: []const u8, to: []const u8) !void {
+        if (std.mem.eql(u8, from, to)) return;
+        var found = false;
+        for (calibrations.scanners) |scanner| {
+            for (scanner.rolls) |measurement| {
+                if (std.mem.eql(u8, measurement.roll, from)) {
+                    found = true;
+                    for (scanner.rolls) |other| {
+                        if (std.mem.eql(u8, other.roll, to)) return error.RollExists;
+                    }
+                }
+            }
+        }
+        if (!found) return;
+        const a = calibrations.arena.allocator();
+        const name = try a.dupe(u8, to);
+        const scanners = try a.dupe(Scanner, calibrations.scanners);
+        for (scanners) |*scanner| {
+            const measured = try a.dupe(Measurement, scanner.rolls);
+            for (measured) |*measurement| {
+                if (std.mem.eql(u8, measurement.roll, from)) measurement.roll = name;
+            }
+            scanner.rolls = measured;
+        }
+        try calibrations.saveRenamedRoll(io, from, to);
+        calibrations.scanners = scanners;
+    }
+
+    /// Changes the saved identity too, so later writes still match its unknown keys.
+    fn saveRenamedRoll(calibrations: *Calibrations, io: Io, from: []const u8, to: []const u8) !void {
+        const path = calibrations.path orelse return;
+        var temporary: std.heap.ArenaAllocator = .init(calibrations.arena.child_allocator);
+        defer temporary.deinit();
+        const a = temporary.allocator();
+        const bytes = try Io.Dir.cwd().readFileAlloc(io, path, a, .limited(max_bytes));
+        const file = try std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{ .parse_numbers = false });
+        // The file might have changed since load. Refuse a different layout rather than
+        // writing the old measurements over something we no longer recognise.
+        if (file != .object) return error.CalibrationChanged;
+        const scanners = file.object.get("scanners") orelse return error.CalibrationChanged;
+        if (scanners != .array) return error.CalibrationChanged;
+        var found = false;
+        for (scanners.array.items) |scanner| {
+            if (scanner != .object) return error.CalibrationChanged;
+            const measured = scanner.object.get("rolls") orelse return error.CalibrationChanged;
+            if (measured != .array) return error.CalibrationChanged;
+            for (measured.array.items) |*measurement| {
+                if (measurement.* != .object) return error.CalibrationChanged;
+                const name = measurement.object.getPtr("roll") orelse return error.CalibrationChanged;
+                if (name.* != .string) return error.CalibrationChanged;
+                if (std.mem.eql(u8, name.string, from)) {
+                    name.* = .{ .string = to };
+                    found = true;
+                }
+            }
+        }
+        if (!found) return error.CalibrationChanged;
+        try json_file.write(calibrations.arena.child_allocator, io, path, file);
+    }
+
     fn save(calibrations: *Calibrations, io: Io) !void {
         const path = calibrations.path orelse return;
         try json_file.write(calibrations.arena.child_allocator, io, path, File{ .scanners = calibrations.scanners });
@@ -230,4 +292,53 @@ test "an unreadable calibration.json is moved aside, not written over" {
     const kept = try tmp.dir.readFileAlloc(io, file_name ++ unreadable_suffix, gpa, .limited(max_bytes));
     defer gpa.free(kept);
     try std.testing.expectEqualStrings("{ not json", kept);
+}
+
+test "renaming refuses to replace another roll's calibration" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const library = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(library);
+    var calibrations = try Calibrations.load(gpa, io, library);
+    defer calibrations.deinit();
+    for ([_][]const u8{ "Original", "Taken" }) |name| {
+        try calibrations.add(io, "Epson", .{ .roll = name, .stock = "Gold", .frames = 24, .factors = .{ 1.2, 1, 0.8 } });
+    }
+    const before = try tmp.dir.readFileAlloc(io, file_name, gpa, .limited(max_bytes));
+    defer gpa.free(before);
+    try std.testing.expectError(error.RollExists, calibrations.renameRoll(io, "Original", "Taken"));
+    try std.testing.expectEqualStrings("Original", calibrations.rolls("Epson")[0].roll);
+    const after = try tmp.dir.readFileAlloc(io, file_name, gpa, .limited(max_bytes));
+    defer gpa.free(after);
+    try std.testing.expectEqualStrings(before, after);
+    // A roll without measurements does not need to write the calibration file.
+    try tmp.dir.createDir(io, file_name ++ json_file.partial_suffix, .default_dir);
+    try calibrations.renameRoll(io, "Unmeasured", "New name");
+}
+
+test "a renamed measurement keeps unknown keys when measured again" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const library = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(library);
+    try tmp.dir.writeFile(io, .{ .sub_path = file_name, .data =
+        \\{"scanners":[{"name":"Epson","rolls":[{"roll":"Original","stock":"Gold",
+        \\"frames":24,"factors":[1.2,1,0.8],"future":42}]}]}
+    });
+    var calibrations = try Calibrations.load(gpa, io, library);
+    defer calibrations.deinit();
+    try calibrations.renameRoll(io, "Original", "New name");
+    try calibrations.add(io, "Epson", .{ .roll = "New name", .stock = "Gold", .frames = 25, .factors = .{ 1.3, 1, 0.85 } });
+    const bytes = try tmp.dir.readFileAlloc(io, file_name, gpa, .limited(max_bytes));
+    defer gpa.free(bytes);
+    const file = try std.json.parseFromSlice(std.json.Value, gpa, bytes, .{});
+    defer file.deinit();
+    const measured = file.value.object.get("scanners").?.array.items[0].object.get("rolls").?.array.items;
+    try std.testing.expectEqual(@as(usize, 1), measured.len);
+    try std.testing.expectEqualStrings("New name", measured[0].object.get("roll").?.string);
+    try std.testing.expectEqual(@as(i64, 42), measured[0].object.get("future").?.integer);
 }
