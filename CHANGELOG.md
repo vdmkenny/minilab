@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/vdmkenny/minilab/compare/v0.10.2...v0.11.0) (2026-11-29)
+
+
+### Features
+
+* Rename rolls in the details editor ([#147](https://github.com/vdmkenny/minilab/issues/147)) ([c0addb6](https://github.com/vdmkenny/minilab/commit/c0addb6c7105d53f459fcd07ee25a08e54b00821))
+
 ## [0.10.2](https://github.com/vdmkenny/minilab/compare/v0.10.1...v0.10.2) (2026-11-28)
 
 
