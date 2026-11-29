@@ -43,6 +43,8 @@ const FlatField = @import("flat_field.zig").FlatField;
 pub const Field = @import("export_metadata.zig").Field;
 
 pub const info_file = "roll.json";
+/// Whitespace trimmed from editable roll fields.
+pub const field_whitespace = " \t\r\n";
 pub const scans_dir = "scans";
 pub const frames_dir = "frames";
 pub const exports_dir = "exports";
@@ -136,7 +138,7 @@ pub fn detailValues(gpa: std.mem.Allocator, rolls: []const Roll, which: Detail) 
     var values: std.ArrayList([]const u8) = .empty;
     errdefer values.deinit(gpa);
     for (rolls) |*r| {
-        const value = std.mem.trim(u8, r.detail(which) orelse continue, " \t\r\n");
+        const value = std.mem.trim(u8, r.detail(which) orelse continue, field_whitespace);
         if (value.len == 0) continue;
         for (values.items) |seen| {
             if (std.ascii.eqlIgnoreCase(seen, value)) break;
@@ -294,8 +296,19 @@ pub const Roll = struct {
         var temporary = roll.scratch();
         defer temporary.deinit();
         const a = temporary.allocator();
-        const bytes = try std.json.Stringify.valueAlloc(a, roll.info, json_options);
-        try json_file.replace(a, io, try std.fs.path.join(a, &.{ roll.path, info_file }), bytes);
+        try json_file.write(roll.arena.child_allocator, io, try std.fs.path.join(a, &.{ roll.path, info_file }), roll.info);
+    }
+
+    /// Changes the displayed name without moving the folder or invalidating open paths.
+    /// A failed save keeps the old in-memory name too.
+    pub fn setName(roll: *Roll, io: Io, value: []const u8) !void {
+        const name = std.mem.trim(u8, value, field_whitespace);
+        if (!validName(name)) return error.BadRollName;
+        if (std.mem.eql(u8, roll.info.name, name)) return;
+        const previous = roll.info.name;
+        roll.info.name = try roll.arena.allocator().dupe(u8, name);
+        errdefer roll.info.name = previous;
+        try roll.saveInfo(io);
     }
 
     /// One of the roll's editable details, or null when it isn't set.
@@ -308,7 +321,7 @@ pub const Roll = struct {
     /// Sets one of the roll's details to `value`, or clears it when `value` is blank, and saves
     /// the roll.
     pub fn setDetail(roll: *Roll, io: Io, which: Detail, value: []const u8) !void {
-        const trimmed = std.mem.trim(u8, value, " \t\r\n");
+        const trimmed = std.mem.trim(u8, value, field_whitespace);
         const kept: ?[]const u8 = if (trimmed.len == 0) null else try roll.arena.allocator().dupe(u8, trimmed);
         switch (which) {
             inline else => |d| @field(roll.info, @tagName(d)) = kept,
@@ -322,8 +335,8 @@ pub const Roll = struct {
         const arena = roll.arena.allocator();
         const kept = try arena.alloc(Field, fields.len);
         for (kept, fields) |*k, f| k.* = .{
-            .name = try arena.dupe(u8, std.mem.trim(u8, f.name, " \t\r\n")),
-            .value = try arena.dupe(u8, std.mem.trim(u8, f.value, " \t\r\n")),
+            .name = try arena.dupe(u8, std.mem.trim(u8, f.name, field_whitespace)),
+            .value = try arena.dupe(u8, std.mem.trim(u8, f.value, field_whitespace)),
         };
         roll.info.fields = kept;
         try roll.saveInfo(io);
@@ -739,6 +752,7 @@ fn byNumber(_: void, a: []const u8, b: []const u8) bool {
 /// Whether `name` works as a roll's folder in the library: a single folder, not a path, with a
 /// name every system we run on takes, so a library can move between them.
 fn validName(name: []const u8) bool {
+    if (!std.unicode.utf8ValidateSlice(name)) return false;
     if (name.len == 0 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return false;
     for (name) |byte| {
         if (byte < ' ' or std.mem.indexOfScalar(u8, unusable_in_names, byte) != null) return false;
@@ -1237,7 +1251,7 @@ test "a roll's name can't take an existing roll or leave the library" {
     try std.testing.expectError(error.RollExists, Roll.create(gpa, io, library, .{ .name = "Roll 1" }));
     try std.testing.expectError(error.BadRollName, Roll.create(gpa, io, library, .{ .name = "../elsewhere" }));
     try std.testing.expectError(error.BadRollName, Roll.create(gpa, io, library, .{ .name = "" }));
-    for ([_][]const u8{ "Roll?", "a|b", "Roll 2.", "Roll 2 ", "con", "LPT1.old", "tab\there" }) |name| {
+    for ([_][]const u8{ "Roll?", "a|b", "Roll 2.", "Roll 2 ", "con", "LPT1.old", "tab\there", "\xff" }) |name| {
         try std.testing.expectError(error.BadRollName, Roll.create(gpa, io, library, .{ .name = name }));
     }
     try std.testing.expect(validName("Console") and validName("2024.05 Lisbon") and validName("Été"));
@@ -1368,4 +1382,81 @@ test "a frame's settings come into their ranges when the roll is read" {
     try std.testing.expectEqual(@as(f32, infrared.Settings.max_grow), settings.dust.infrared.grow);
     // A setting with no range of its own stays as it was saved.
     try std.testing.expectEqual(@as(f32, 1.5), settings.contrast);
+}
+
+test "renaming preserves the folder, frames, scan pixels and unknown metadata" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var r = try testRoll(&tmp, .{ .name = "Original", .camera = "Nikon F3", .notes = "Keep these notes" });
+    defer r.close();
+    const original_path = try gpa.dupe(u8, r.path);
+    defer gpa.free(original_path);
+    var scan = try image.Scan.init(gpa, 4, 3);
+    defer scan.deinit(gpa);
+    @memset(scan.pixels, .{ 1000, 2000, 3000 });
+    const ppm = try pnm.write(gpa, u16, scan);
+    defer gpa.free(ppm);
+    const index = try r.addScanAt(gpa, io, ppm, 800, null);
+    r.frames.items[index].crop = .{ .x = 1, .y = 0, .width = 2, .height = 3 };
+    r.frames.items[index].quarter_turns = 1;
+    r.frames.items[index].settings.saturation = 1.23;
+    try r.saveFrame(io, index);
+    const frame_before = r.frames.items[index];
+    const info_path = try std.fs.path.join(gpa, &.{ r.path, info_file });
+    defer gpa.free(info_path);
+    try json_file.write(gpa, io, info_path, .{ .name = r.info.name, .future_rename_test = @as(u32, 42) });
+    try r.setName(io, "  Film Jörg 2026  ");
+    try std.testing.expectEqualStrings("Film Jörg 2026", r.info.name);
+    try std.testing.expectEqualStrings(original_path, r.path);
+    try std.testing.expectEqualDeep(frame_before, r.frames.items[index]);
+    var reopened = try Roll.open(gpa, io, original_path);
+    defer reopened.close();
+    try std.testing.expectEqualStrings("Film Jörg 2026", reopened.info.name);
+    try std.testing.expectEqualStrings("Nikon F3", reopened.info.camera.?);
+    try std.testing.expectEqualStrings("Keep these notes", reopened.info.notes.?);
+    try std.testing.expectEqualDeep(frame_before, reopened.frames.items[index]);
+    var raw = try keptScan(&reopened, index);
+    defer raw.deinit(gpa);
+    try std.testing.expectEqualSlices([3]u16, scan.pixels, raw.pixels);
+    // Later edits use the same writer and keep the newer version's key too.
+    try r.setDetail(io, .lens, "Nikkor 50mm");
+    try r.setFields(io, &.{.{ .name = "Copyright", .value = "Photographer" }});
+    try r.saveInfo(io);
+    const bytes = try Io.Dir.cwd().readFileAlloc(io, info_path, gpa, .limited(max_json_bytes));
+    defer gpa.free(bytes);
+    const extra = try std.json.parseFromSlice(struct { future_rename_test: u32 }, gpa, bytes, .{ .ignore_unknown_fields = true });
+    defer extra.deinit();
+    try std.testing.expectEqual(@as(u32, 42), extra.value.future_rename_test);
+}
+
+test "invalid or failed renames preserve the old name and roll.json" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var r = try testRoll(&tmp, .{ .name = "Original" });
+    defer r.close();
+    for ([_][]const u8{ "", " \t", ".", "..", "a/b", "a\\b", "a:b", "a\nb", "a\x00b", "\xff" }) |invalid| {
+        try std.testing.expectError(error.BadRollName, r.setName(io, invalid));
+    }
+    const at = try std.fs.path.join(gpa, &.{ r.path, info_file });
+    defer gpa.free(at);
+    const before = try Io.Dir.cwd().readFileAlloc(io, at, gpa, .limited(max_json_bytes));
+    defer gpa.free(before);
+    const blocked = try std.fmt.allocPrint(gpa, "{s}.partial", .{at});
+    defer gpa.free(blocked);
+    try Io.Dir.cwd().createDir(io, blocked, .default_dir);
+    // A no-op does not need a writable metadata file.
+    try r.setName(io, "Original");
+    var failed = false;
+    r.setName(io, "New name") catch {
+        failed = true;
+    };
+    try std.testing.expect(failed);
+    try std.testing.expectEqualStrings("Original", r.info.name);
+    const after = try Io.Dir.cwd().readFileAlloc(io, at, gpa, .limited(max_json_bytes));
+    defer gpa.free(after);
+    try std.testing.expectEqualStrings(before, after);
 }

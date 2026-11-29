@@ -143,6 +143,33 @@ pub const Library = struct {
         library.rolls = rolls;
     }
 
+    /// Display names and existing folders are reserved, even after a roll was renamed.
+    pub fn nameUsed(library: *const Library, value: []const u8, except: ?usize) bool {
+        const name = std.mem.trim(u8, value, roll.field_whitespace);
+        for (library.rolls.items, 0..) |r, i| {
+            if (except == i) continue;
+            if (std.ascii.eqlIgnoreCase(name, std.mem.trim(u8, r.info.name, roll.field_whitespace)) or
+                std.ascii.eqlIgnoreCase(name, std.fs.path.basename(r.path))) return true;
+        }
+        return false;
+    }
+
+    /// Renames the roll and its calibration measurements without moving its folder.
+    pub fn renameRoll(library: *Library, io: std.Io, index: usize, name: []const u8) !void {
+        if (index >= library.rolls.items.len) return error.RollNotFound;
+        if (library.nameUsed(name, index)) return error.RollExists;
+        const r = &library.rolls.items[index];
+        const previous = r.info.name;
+        try r.setName(io, name);
+        library.calibrations.renameRoll(io, previous, r.info.name) catch |err| {
+            r.setName(io, previous) catch |restore_err| {
+                std.log.err("can't restore {s} after saving its calibration failed: {t}", .{ previous, restore_err });
+                return restore_err;
+            };
+            return err;
+        };
+    }
+
     /// Reads the rolls again if the library changed on disk since the last look, say from rolls
     /// added by `minilab import` or in the Finder, or frames added to one.
     pub fn refresh(library: *Library, gpa: std.mem.Allocator, io: std.Io) void {
@@ -331,5 +358,102 @@ test "the library's label has ~ for the home folder, and only for it" {
         const label = try Library.labelOf(gpa, case.path, case.home);
         defer gpa.free(label);
         try std.testing.expectEqualStrings(case.label, label);
+    }
+}
+
+test "renamed display names and original folders remain reserved in the library" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const folder = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(folder);
+    var first = try roll.Roll.create(gpa, io, folder, .{ .name = "First" });
+    const first_path = try gpa.dupe(u8, first.path);
+    defer gpa.free(first_path);
+    first.close();
+    var second = try roll.Roll.create(gpa, io, folder, .{ .name = "Second" });
+    second.close();
+    var library = try Library.load(gpa, io, folder, null);
+    defer library.deinit(gpa, undefined);
+    const index = library.find(first_path).?;
+    try std.testing.expectError(error.RollExists, library.renameRoll(io, index, " second "));
+    try library.renameRoll(io, index, " New name ");
+    try std.testing.expectEqualStrings("New name", library.rolls.items[index].info.name);
+    try std.testing.expectEqualStrings(first_path, library.rolls.items[index].path);
+    try std.testing.expect(library.nameUsed("new NAME", null));
+    try std.testing.expect(library.nameUsed("First", null));
+    try std.testing.expect(!library.nameUsed("First", index));
+    try library.reload(gpa, io);
+    try std.testing.expectEqualStrings("New name", library.rolls.items[library.find(first_path).?].info.name);
+}
+
+test "renaming a calibrated roll keeps one measurement per scanner after measuring it again" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const folder = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(folder);
+    var made = try roll.Roll.create(gpa, io, folder, .{ .name = "Original" });
+    made.close();
+    var library = try Library.load(gpa, io, folder, null);
+    defer library.deinit(gpa, undefined);
+    for ([_][]const u8{ "Epson", "Camera" }) |scanner| {
+        try library.calibrations.add(io, scanner, .{ .roll = "Original", .stock = "Gold", .frames = 24, .factors = .{ 1.2, 1, 0.8 } });
+        try library.calibrations.add(io, scanner, .{ .roll = "Other roll", .stock = "Portra", .frames = 36, .factors = .{ 1.4, 1, 0.9 } });
+    }
+    try library.renameRoll(io, 0, " New name ");
+    var reopened = try Library.load(gpa, io, folder, null);
+    defer reopened.deinit(gpa, undefined);
+    for ([_][]const u8{ "Epson", "Camera" }) |scanner| {
+        const measured = reopened.calibrations.rolls(scanner);
+        try std.testing.expectEqual(@as(usize, 2), measured.len);
+        try std.testing.expectEqualStrings("New name", measured[0].roll);
+        try std.testing.expectEqualStrings("Gold", measured[0].stock);
+        try std.testing.expectEqual(@as(u32, 24), measured[0].frames);
+        try std.testing.expectEqual([3]f32{ 1.2, 1, 0.8 }, measured[0].factors);
+        try std.testing.expectEqualStrings("Other roll", measured[1].roll);
+        try reopened.calibrations.add(io, scanner, .{ .roll = "New name", .stock = "Gold", .frames = 25, .factors = .{ 1.3, 1, 0.85 } });
+        try std.testing.expectEqual(@as(usize, 2), reopened.calibrations.rolls(scanner).len);
+    }
+}
+
+test "failed roll or calibration saves keep both names and files unchanged" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    for ([_]bool{ false, true }) |block_calibration| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const folder = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+        defer gpa.free(folder);
+        var made = try roll.Roll.create(gpa, io, folder, .{ .name = "Original" });
+        made.close();
+        var library = try Library.load(gpa, io, folder, null);
+        defer library.deinit(gpa, undefined);
+        try library.calibrations.add(io, "Epson", .{ .roll = "Original", .stock = "Gold", .frames = 24, .factors = .{ 1.2, 1, 0.8 } });
+        const info = "Original/" ++ roll.info_file;
+        const calibration_file = minilab.calibration.file_name;
+        const before_roll = try tmp.dir.readFileAlloc(io, info, gpa, .limited(minilab.json_file.max_bytes));
+        defer gpa.free(before_roll);
+        const before_calibration = try tmp.dir.readFileAlloc(io, calibration_file, gpa, .limited(minilab.json_file.max_bytes));
+        defer gpa.free(before_calibration);
+        const blocked = try std.mem.concat(gpa, u8, &.{ if (block_calibration) calibration_file else info, minilab.json_file.partial_suffix });
+        defer gpa.free(blocked);
+        try tmp.dir.createDir(io, blocked, .default_dir);
+        try library.renameRoll(io, 0, "Original");
+        var failed = false;
+        library.renameRoll(io, 0, "New name") catch {
+            failed = true;
+        };
+        try std.testing.expect(failed);
+        try std.testing.expectEqualStrings("Original", library.rolls.items[0].info.name);
+        try std.testing.expectEqualStrings("Original", library.calibrations.rolls("Epson")[0].roll);
+        const after_roll = try tmp.dir.readFileAlloc(io, info, gpa, .limited(minilab.json_file.max_bytes));
+        defer gpa.free(after_roll);
+        const after_calibration = try tmp.dir.readFileAlloc(io, calibration_file, gpa, .limited(minilab.json_file.max_bytes));
+        defer gpa.free(after_calibration);
+        try std.testing.expectEqualStrings(before_roll, after_roll);
+        try std.testing.expectEqualStrings(before_calibration, after_calibration);
     }
 }
