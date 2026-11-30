@@ -32,3 +32,20 @@ working frame with its crop and turns.
 When an infrared pass is available, its native grid is also archived as a
 `.native.ir.tif`. The working plane is resampled to the working RGB image
 before the roll aligns it. The estimate includes both infrared files as well.
+
+Native TIFFs are spooled to temporary files in the roll's scans folder on the scan thread.
+Each encoded native buffer is freed before the working image is made. The original RGB pixels
+are released after resampling, and the working RGB allocation is released after encoding its PPM.
+The queued result carries the native paths, not native TIFF byte arrays. The roll moves those
+files to `01.native.tiff` and `01.native.ir.tif` before storing the working scan. A dropped queued
+result removes its temporary files. Archive failures still report an error while retaining the
+working frame's crop and turns.
+
+The common resolution can have values that the individual axis menus do not list, as in epkowa.
+For an ordinary scan, minilab sets the common control, reads the active axes back and only sets
+an axis that differs. Synthetic tests cover that coupled behaviour and independent axes using
+`src/scan/sane_fake.zig`.
+
+The requested follow-up device evidence is still pending: a small 6400 x 9600 dpi film area,
+then a normal 2400 dpi scan in the same open scanner session. It must include verbose logs,
+TIFF metadata and native/working image crops. Automated tests do not replace that device check.

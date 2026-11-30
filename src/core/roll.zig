@@ -101,6 +101,70 @@ pub const Transfer = enum { copy, move };
 pub const Added = struct {
     first: usize,
     count: usize,
+    native_failed: bool = false,
+};
+
+/// Native files spooled on the scan thread. Copies borrow the same paths; the owner calls
+/// deinit once after the roll has moved the files or the queued result has been discarded.
+pub const NativeArchive = struct {
+    io: Io,
+    rgb: []u8,
+    ir: ?[]u8 = null,
+    dpi: [2]f32,
+
+    /// Each encoded TIFF is written and freed before resampling the capture.
+    pub fn write(gpa: std.mem.Allocator, io: Io, roll_path: []const u8, scan: image.Scan, plane: ?image.Plane, dpi: [2]f32) !NativeArchive {
+        var archive: NativeArchive = .{ .io = io, .rgb = undefined, .dpi = dpi };
+        archive.rgb = rgb: {
+            const bytes = try encodeRawAxes(gpa, scan, dpi[0], dpi[1]);
+            defer gpa.free(bytes);
+            break :rgb try spool(gpa, io, roll_path, bytes);
+        };
+        errdefer archive.deinit(gpa);
+        if (plane) |infrared_plane| {
+            const bytes = try tiff.writePlane(gpa, infrared_plane, .{ .dpi = dpi[0], .dpi_y = dpi[1] });
+            defer gpa.free(bytes);
+            archive.ir = try spool(gpa, io, roll_path, bytes);
+        }
+        return archive;
+    }
+
+    fn spool(gpa: std.mem.Allocator, io: Io, roll_path: []const u8, bytes: []const u8) ![]u8 {
+        const folder = try std.fs.path.join(gpa, &.{ roll_path, scans_dir });
+        defer gpa.free(folder);
+        try Io.Dir.cwd().createDirPath(io, folder);
+        var random: u64 = undefined;
+        while (true) {
+            io.random(std.mem.asBytes(&random));
+            const path = try std.fmt.allocPrint(gpa, "{s}{c}.native-{x}.tiff", .{ folder, std.fs.path.sep, random });
+            errdefer gpa.free(path);
+            const file = Io.Dir.cwd().createFile(io, path, .{ .exclusive = true }) catch |err| switch (err) {
+                error.PathAlreadyExists => {
+                    gpa.free(path);
+                    continue;
+                },
+                else => return err,
+            };
+            errdefer Io.Dir.cwd().deleteFile(io, path) catch {};
+            {
+                defer file.close(io);
+                try file.writeStreamingAll(io, bytes);
+                try file.sync(io);
+            }
+            return path;
+        }
+    }
+
+    pub fn deinit(archive: *NativeArchive, gpa: std.mem.Allocator) void {
+        for ([_]?[]u8{ archive.rgb, archive.ir }) |path| if (path) |p| {
+            Io.Dir.cwd().deleteFile(archive.io, p) catch |err| switch (err) {
+                error.FileNotFound => {},
+                else => std.log.warn("can't remove unused native archive: {t}", .{err}),
+            };
+            gpa.free(p);
+        };
+        archive.* = undefined;
+    }
 };
 
 /// What a roll is. Anything the user types is free text.
@@ -163,7 +227,9 @@ pub const FrameSettings = struct {
     infrared: ?[]const u8 = null,
     /// Unresampled capture, retained when the scanner used rectangular pixels.
     native_scan: ?[]const u8 = null,
+    /// Untouched IR file on the native pixel grid, before resampling and registration.
     native_infrared: ?[]const u8 = null,
+    /// Original X and Y pixels per inch for the native RGB or IR archive.
     capture_dpi: ?[2]f32 = null,
     /// The frame within the scan, in the scan's pixels. Null means the whole scan.
     crop: ?image.Area = null,
@@ -403,18 +469,25 @@ pub const Roll = struct {
     /// Like `addScan`, for a scan made at `dpi` pixels per inch, which frame detection needs, and
     /// with its infrared pass, if the scanner made one.
     pub fn addScanAt(roll: *Roll, gpa: std.mem.Allocator, io: Io, bytes: []const u8, dpi: ?f32, infrared_plane: ?image.Plane) !usize {
-        var scan = try pnm.read(gpa, bytes);
-        defer scan.deinit(gpa);
-        return (try roll.addImageWith(gpa, io, scan, .{ .dpi = dpi, .infrared = infrared_plane })).first;
+        return (try roll.addScanWith(gpa, io, bytes, .{ .dpi = dpi, .infrared = infrared_plane })).first;
     }
 
-    /// What a new scan brings besides its pixels.
-    const Extras = struct {
+    /// Imports working pixels with optional native files already spooled by the scan thread.
+    pub fn addScanWith(roll: *Roll, gpa: std.mem.Allocator, io: Io, bytes: []const u8, extras: Extras) !Added {
+        var scan = try pnm.read(gpa, bytes);
+        defer scan.deinit(gpa);
+        return roll.addImageWith(gpa, io, scan, extras);
+    }
+
+    /// What a new scan brings besides its working pixels. Pixel buffers are borrowed.
+    pub const Extras = struct {
         dpi: ?f32 = null,
         /// A camera's colour, which its frames use when they're slides.
         slide: ?develop.SlideColour = null,
-        /// The scan's infrared plane, the size of the scan, as the source gave it.
+        /// The scan's infrared plane, matching the working RGB image.
         infrared: ?image.Plane = null,
+        /// Native files already encoded and closed before making the working image.
+        native: ?NativeArchive = null,
     };
 
     /// Imports the file at `path`, of any kind `input.zig` reads, the way `addImage` does. If
@@ -484,6 +557,7 @@ pub const Roll = struct {
         // Frames added before a failure would have no file, so they're removed again.
         errdefer roll.dropFramesFrom(first);
         const name = try roll.nextScanName(raw_extension);
+        const native = if (extras.native) |archive| try roll.keepNative(gpa, io, name, archive) else NativeFiles{};
         const plane_name: ?[]const u8 = if (extras.infrared) |plane| plane_name: {
             if (plane.width != scan.width or plane.height != scan.height) {
                 std.log.warn("{s}'s infrared plane isn't the size of the scan, so it's left out", .{name});
@@ -535,6 +609,9 @@ pub const Roll = struct {
             .height = scan.height,
             .dpi = dpi,
             .infrared = plane_name,
+            .native_scan = native.rgb,
+            .native_infrared = native.ir,
+            .capture_dpi = if (extras.native != null and (native.rgb != null or native.ir != null)) extras.native.?.dpi else null,
             .settings = .{ .kind = roll.info.kind, .slide_colour = extras.slide, .dust = .{ .finder = roll.dustFinder(plane_name != null) } },
         };
         if (found.len == 0) try roll.appendFrame(frame);
@@ -545,7 +622,37 @@ pub const Roll = struct {
             try roll.appendFrame(cropped);
         }
         for (first..roll.frames.items.len) |index| try roll.saveFrame(io, index);
-        return .{ .first = first, .count = roll.frames.items.len - first };
+        return .{ .first = first, .count = roll.frames.items.len - first, .native_failed = native.failed };
+    }
+
+    const NativeFiles = struct { rgb: ?[]const u8 = null, ir: ?[]const u8 = null, failed: bool = false };
+
+    fn keepNative(roll: *Roll, gpa: std.mem.Allocator, io: Io, scan_name: []const u8, archive: NativeArchive) !NativeFiles {
+        var kept: NativeFiles = .{};
+        kept.rgb = roll.keepNativeFile(gpa, io, scan_name, archive.rgb, ".native.tiff") catch |err| failed: {
+            std.log.warn("working scan kept, but native TIFF could not be saved: {t}", .{err});
+            kept.failed = true;
+            break :failed null;
+        };
+        if (archive.ir) |path| kept.ir = roll.keepNativeFile(gpa, io, scan_name, path, ".native.ir.tif") catch |err| failed: {
+            std.log.warn("working scan kept, but native infrared TIFF could not be saved: {t}", .{err});
+            kept.failed = true;
+            break :failed null;
+        };
+        return kept;
+    }
+
+    fn keepNativeFile(roll: *Roll, gpa: std.mem.Allocator, io: Io, scan_name: []const u8, from: []const u8, extension: []const u8) ![]const u8 {
+        const name = try std.fmt.allocPrint(roll.arena.allocator(), "{s}{s}", .{ std.fs.path.stem(scan_name), extension });
+        const path = try std.fs.path.join(gpa, &.{ roll.path, scans_dir, name });
+        defer gpa.free(path);
+        // Never overwrite an archive left by an interrupted import.
+        if (Io.Dir.cwd().access(io, path, .{})) |_| return error.PathAlreadyExists else |err| switch (err) {
+            error.FileNotFound => {},
+            else => return err,
+        }
+        try Io.Dir.cwd().rename(from, Io.Dir.cwd(), path, io);
+        return name;
     }
 
     /// How a new frame's dust is found: with infrared when its scan has a plane and the roll's
@@ -1468,4 +1575,74 @@ test "invalid or failed renames preserve the old name and roll.json" {
     const after = try Io.Dir.cwd().readFileAlloc(io, at, gpa, .limited(max_json_bytes));
     defer gpa.free(after);
     try std.testing.expectEqualStrings(before, after);
+}
+
+test "native archives use source stems, keep both grids and survive reopening" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const folder = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(folder);
+    var r = try Roll.create(gpa, io, folder, .{ .name = "Native source" });
+    defer r.close();
+    var rgb = try image.Scan.init(gpa, 2, 3);
+    defer rgb.deinit(gpa);
+    @memset(rgb.pixels, .{ 1000, 2000, 3000 });
+    var ir = try image.Plane.init(gpa, 2, 3);
+    defer ir.deinit(gpa);
+    @memset(ir.pixels, .{45000});
+    var archive = try NativeArchive.write(gpa, io, r.path, rgb, ir, .{ 6400, 9600 });
+    defer archive.deinit(gpa);
+    var working = try image.squarePixels(gpa, rgb, archive.dpi);
+    defer working.deinit(gpa);
+    var working_ir = try image.squarePixels(gpa, ir, archive.dpi);
+    defer working_ir.deinit(gpa);
+    const bytes = try pnm.write(gpa, u16, working);
+    defer gpa.free(bytes);
+    const added = try r.addScanWith(gpa, io, bytes, .{ .dpi = 9600, .infrared = working_ir, .native = archive });
+    try std.testing.expect(!added.native_failed);
+    var reopened = try Roll.open(gpa, io, r.path);
+    defer reopened.close();
+    const frame = reopened.frames.items[added.first];
+    try std.testing.expectEqualStrings("01.native.tiff", frame.native_scan.?);
+    try std.testing.expectEqualStrings("01.native.ir.tif", frame.native_infrared.?);
+    try std.testing.expectEqual([2]f32{ 6400, 9600 }, frame.capture_dpi.?);
+    try std.testing.expectEqual(@as(?f32, 9600), frame.dpi);
+    try std.testing.expectEqual(@as(usize, 3), frame.width);
+    try std.testing.expectEqual(@as(usize, 3), frame.height);
+    try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, archive.rgb, .{}));
+    try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, archive.ir.?, .{}));
+    const native_path = try std.fs.path.join(gpa, &.{ r.path, scans_dir, frame.native_scan.? });
+    defer gpa.free(native_path);
+    var native = try file_input.read(gpa, io, native_path);
+    defer native.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 2), native.scan.width);
+    try std.testing.expectEqual(@as(usize, 3), native.scan.height);
+    try std.testing.expectEqualSlices([3]u16, rgb.pixels, native.scan.pixels);
+    const ir_path = try std.fs.path.join(gpa, &.{ r.path, scans_dir, frame.native_infrared.? });
+    defer gpa.free(ir_path);
+    const ir_bytes = try Io.Dir.cwd().readFileAlloc(io, ir_path, gpa, .limited(1 << 20));
+    defer gpa.free(ir_bytes);
+    var native_ir = try tiff.readPlane(gpa, ir_bytes);
+    defer native_ir.deinit(gpa);
+    try std.testing.expectEqualSlices([1]u16, ir.pixels, native_ir.pixels);
+}
+
+test "discarding a queued native archive removes its temporary files" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const folder = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(folder);
+    var rgb = try image.Scan.init(gpa, 1, 1);
+    defer rgb.deinit(gpa);
+    rgb.pixels[0] = .{ 1000, 2000, 3000 };
+    var archive = try NativeArchive.write(gpa, io, folder, rgb, null, .{ 6400, 9600 });
+    const path = try gpa.dupe(u8, archive.rgb);
+    defer gpa.free(path);
+    try Io.Dir.cwd().access(io, path, .{});
+    archive.deinit(gpa);
+    try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, path, .{}));
 }
