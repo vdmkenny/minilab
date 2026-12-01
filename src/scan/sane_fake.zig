@@ -62,6 +62,8 @@ const Model = struct {
     padding: usize = 0,
     /// Whether it says how many lines are coming. Hand scanners and some feeders don't.
     knows_height: bool = true,
+    /// Whether the common resolution leaves axes alone or updates both, like epkowa.
+    axes: enum { none, independent, coupled } = .none,
     /// The most bytes one read gives. A small odd number makes lines span reads.
     chunk: usize = 7,
     /// What the first start returns, if not success.
@@ -131,7 +133,7 @@ const Option = struct {
     list: [max_strings + 1]?[*:0]const u8 = @splat(null),
 };
 
-const Id = enum(usize) { count, mode, source, depth, resolution, tl_x, tl_y, br_x, br_y, infrared };
+const Id = enum(usize) { count, mode, source, depth, resolution, tl_x, tl_y, br_x, br_y, infrared, x_resolution, y_resolution };
 
 /// What the scanner was set to when a frame was started: copies, since the options change after.
 const Started = struct {
@@ -154,7 +156,10 @@ pub const Fake = struct {
     /// How many options it has: the switch, the last one, only on models with one.
     count: Word,
     depths: [3]Word = .{ 2, 8, 16 },
-    resolutions: [3]Word = .{ 2, 100, 200 },
+    resolutions: [5]Word = .{ 2, 100, 200, 0, 0 },
+    x_resolutions: [6]Word = .{ 4, 100, 200, 2400, 6400, 0 },
+    y_resolutions: [6]Word = .{ 5, 100, 200, 2400, 6400, 9600 },
+    axis_sets: [2]usize = .{ 0, 0 },
     bed: sane.Range = .{ .min = 0, .max = bed_mm * sane.fixed_one, .quant = 0 },
     api: sane.Api = functions,
 
@@ -199,7 +204,24 @@ pub const Fake = struct {
             .switch_fourth_sample, .switch_frame_after_last, .switch_second_frame => true,
             else => false,
         };
-        fake.count = @intCast(fake.options.len - @intFromBool(!has_switch));
+        if (!has_switch) fake.option(.infrared).descriptor.cap |= sane.cap_inactive;
+        fake.addWord(.x_resolution, "x-resolution", .int, .word_list);
+        fake.option(.x_resolution).descriptor.constraint = .{ .word_list = &fake.x_resolutions };
+        fake.addWord(.y_resolution, "y-resolution", .int, .word_list);
+        fake.option(.y_resolution).descriptor.constraint = .{ .word_list = &fake.y_resolutions };
+        fake.option(.x_resolution).word = 100;
+        fake.option(.y_resolution).word = 100;
+        if (model.axes == .none) {
+            fake.option(.x_resolution).descriptor.cap |= sane.cap_inactive;
+            fake.option(.y_resolution).descriptor.cap |= sane.cap_inactive;
+        } else {
+            fake.resolutions = .{ 4, 100, 200, 2400, 6400 };
+            if (model.axes == .coupled) {
+                fake.x_resolutions = .{ 3, 100, 200, 6400, 0, 0 };
+                fake.y_resolutions = .{ 3, 100, 200, 9600, 0, 0 };
+            }
+        }
+        fake.count = @intCast(fake.options.len);
     }
 
     fn option(fake: *Fake, id: Id) *Option {
@@ -318,6 +340,7 @@ pub const Fake = struct {
         const fake = of(handle);
         if (index < 0 or index >= fake.count) return .inval;
         const chosen = &fake.options[@intCast(index)];
+        if (chosen.descriptor.cap & sane.cap_inactive != 0) return .inval;
         const pointer = value orelse return .inval;
         if (chosen.descriptor.type == .string) {
             const bytes: *[string_size]u8 = @ptrCast(pointer);
@@ -331,7 +354,24 @@ pub const Fake = struct {
         const word: *Word = @ptrCast(@alignCast(pointer));
         switch (action) {
             .get_value => word.* = if (index == 0) fake.count else chosen.word,
-            .set_value => chosen.word = word.*,
+            .set_value => {
+                if (index == @backingInt(Id.x_resolution) or index == @backingInt(Id.y_resolution)) {
+                    const axis: usize = if (index == @backingInt(Id.x_resolution)) 0 else 1;
+                    fake.axis_sets[axis] += 1;
+                    const choices = if (axis == 0) &fake.x_resolutions else &fake.y_resolutions;
+                    var nearest = choices[1];
+                    for (choices[1 .. @as(usize, @intCast(choices[0])) + 1]) |candidate| {
+                        if (@abs(candidate - word.*) < @abs(nearest - word.*)) nearest = candidate;
+                    }
+                    chosen.word = nearest;
+                } else {
+                    chosen.word = word.*;
+                    if (index == @backingInt(Id.resolution) and fake.model.axes == .coupled) {
+                        fake.option(.x_resolution).word = word.*;
+                        fake.option(.y_resolution).word = word.*;
+                    }
+                }
+            },
             .set_auto => return .unsupported,
         }
         return .good;
@@ -613,5 +653,49 @@ test "a scanner with no infrared scans in colour when infrared is asked for" {
     defer picture.deinit(gpa);
     try fake.expectPicture(picture, .sixteen, false);
     try std.testing.expectEqual(@as(usize, 1), fake.starts);
+    try std.testing.expectEqual(@as(usize, 0), fake.cancels_while_sending);
+}
+
+test "independent axes reset after probing and rectangular capture" {
+    const gpa = std.testing.allocator;
+    var fake: Fake = undefined;
+    fake.init(.{ .axes = .independent });
+    var scanner = fake.scanner();
+    var caps = try scanner.capabilities(gpa, .transparency);
+    defer caps.deinit(gpa);
+    try std.testing.expect(caps.hasAxisResolution(.{ 6400, 9600 }));
+    var progress: interface.Progress = .{};
+    var ordinary = try scanner.scan(gpa, .{ .source = .transparency, .dpi = 2400 }, &progress);
+    defer ordinary.deinit(gpa);
+    try std.testing.expectEqual([2]f32{ 2400, 2400 }, ordinary.dpi);
+    var native = try scanner.scan(gpa, .{ .source = .transparency, .dpi = 6400, .dpi_y = 9600 }, &progress);
+    defer native.deinit(gpa);
+    try std.testing.expectEqual([2]f32{ 6400, 9600 }, native.dpi);
+    var preview = try scanner.scan(gpa, request(false), &progress);
+    defer preview.deinit(gpa);
+    try std.testing.expectEqual([2]f32{ 100, 100 }, preview.dpi);
+}
+
+test "a common resolution absent from axis lists survives epkowa-style coupled controls" {
+    const gpa = std.testing.allocator;
+    var fake: Fake = undefined;
+    fake.init(.{ .axes = .coupled, .infrared = .mode });
+    var scanner = fake.scanner();
+    var caps = try scanner.capabilities(gpa, .transparency);
+    defer caps.deinit(gpa);
+    try std.testing.expect(caps.hasAxisResolution(.{ 6400, 9600 }));
+    try std.testing.expect(!caps.hasAxisResolution(.{ 2400, 2400 }));
+    var progress: interface.Progress = .{};
+    var native = try scanner.scan(gpa, .{ .source = .transparency, .dpi = 6400, .dpi_y = 9600 }, &progress);
+    defer native.deinit(gpa);
+    fake.axis_sets = .{ 0, 0 };
+    var ordinary = try scanner.scan(gpa, .{ .source = .transparency, .dpi = 2400, .infrared = true }, &progress);
+    defer ordinary.deinit(gpa);
+    try std.testing.expectEqual([2]f32{ 2400, 2400 }, ordinary.dpi);
+    try std.testing.expect(ordinary.infrared != null);
+    try std.testing.expectEqual([2]usize{ 0, 0 }, fake.axis_sets);
+    var preview = try scanner.scan(gpa, request(false), &progress);
+    defer preview.deinit(gpa);
+    try std.testing.expectEqual([2]f32{ 100, 100 }, preview.dpi);
     try std.testing.expectEqual(@as(usize, 0), fake.cancels_while_sending);
 }
