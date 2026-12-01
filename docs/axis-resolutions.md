@@ -46,6 +46,16 @@ For an ordinary scan, minilab sets the common control, reads the active axes bac
 an axis that differs. Synthetic tests cover that coupled behaviour and independent axes using
 `src/scan/sane_fake.zig`.
 
-The requested follow-up device evidence is still pending: a small 6400 x 9600 dpi film area,
-then a normal 2400 dpi scan in the same open scanner session. It must include verbose logs,
-TIFF metadata and native/working image crops. Automated tests do not replace that device check.
+A V600 device test on 2026-12-01 captured a small film area at 6400 x 9600 dpi, then at ordinary
+1600 dpi in the same open epkowa session, with infrared off. TIFF metadata confirmed a native
+17272 x 1920 image at 6400 x 9600 dpi, a 25908 x 1920 working image at 9600 square, and a
+4312 x 320 follow-up at 1600 square. The follow-up kept no native archive or stale capture dpi.
+
+The tested backend advertises common resolutions of 400, 800, 1600 and 3200 dpi. A separate
+options-only SANE probe rounded a 2400 dpi request to 1600. The device reset test therefore used
+1600 dpi; the common 2400 dpi case remains covered by the synthetic coupled-control test.
+Verbose logs, TIFF metadata and matching native/working crops accompany
+[PR #73](https://github.com/vdmkenny/minilab/pull/73).
+
+Process high-water memory was about 1.14 GiB for the roughly 68.55 x 5.08 mm acquisition,
+including the holder across the film. This does not establish full-frame peak memory.
