@@ -7,6 +7,7 @@ const minilab = @import("minilab");
 const gui = @import("../ui/gui.zig");
 const theme = @import("../ui/theme.zig");
 const fonts = @import("../ui/fonts.zig");
+const stock_picker = @import("stock_picker.zig");
 const labels = @import("labels.zig");
 const Library = @import("library.zig").Library;
 const shortcuts = @import("shortcuts.zig");
@@ -580,7 +581,7 @@ fn drawForm(state: *State, library: *Library, gpa: std.mem.Allocator, io: std.Io
     var stock_buffer: [labels.stock_choices.len + 1][]const u8 = undefined;
     const stock_names = labels.stockNames(form.kind, i18n.t.common.other, &stock_buffer);
     if (form.stock >= stock_names.len) form.stock = 0;
-    if (gui.searchCombo("stock", stock_names, form.stock, 0, i18n.t.rolls.search_stocks)) |picked| form.stock = picked;
+    if (stock_picker.draw(stock_names, form.stock, stock_names[form.stock], i18n.t.rolls.search_stocks)) |picked| form.stock = picked;
     gui.rowLabel(i18n.t.rolls.film_size);
     if (gui.comboOf(formats.FilmSize, "film size", film_sizes, form.size, labels.filmSizeChoice, 0)) |picked| {
         form.size = picked;

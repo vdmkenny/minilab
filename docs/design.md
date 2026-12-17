@@ -659,6 +659,9 @@ through the pipeline and the scanner settings.
 
 **Stock** (optional): each layer's characteristic curve, and on a calibrated scanner, the stock's
 white balance. The stock presets are built into the program (`src/presets/stocks.zig`).
+New Roll and Develop list stocks by brand, then film, with a submenu for development
+variants. Typing searches the full names across brands. The roll stores the full name,
+not a menu position. An unknown name stays visible until you change it.
 
 - **Curves** (`src/core/stock_curves.zig`). A characteristic curve plots a layer's density
   against the log of the exposure. It starts at the base, rises slowly at first (the toe), then
