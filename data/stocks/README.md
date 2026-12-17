@@ -491,6 +491,21 @@ for a characteristic curve. Here's what turned up for the ones still without a p
 | CineStill 400D | Still nothing. CineStill's help page (archived January 2025, https://web.archive.org/web/20250113135820id_/https://help.cinestillfilm.com/hc/en-us/articles/5077764900877-What-film-is-400D-based-on) says it's a new film that combines parts of many films, so it can't borrow another stock's curves. |
 | Lomography Color Negative 100, 400, 800 | Nothing usable. Lomography's film guides (https://cdn.downloads.lomography.com/downloads/color-negative-100-film-guide.pdf, and the same with -400- and -800-) only give ISO and C-41 and show sample photos. We didn't find a datasheet: lomography.com and shop.lomography.com returned 403, guessed datasheet names on cdn.downloads.lomography.com returned 404, and the web.archive.org index searches were offline. |
 
+The following names also appear in the menu without a correction. A new format or a
+change of process does not establish a new characteristic curve.
+
+| Stock | Source and limits |
+|---|---|
+| Lucky Yingzhe 100 | [Lucky](http://www.luckyfilm.com/index/Article/info.html?cate=27&id=8260) lists 影者100. No confirmed match to SHD100. |
+| Lomography Mirage Kino 12 and München Kino 400 | The [Mirage](https://cdn.downloads.lomography.com/downloads/mirage-development-guide.pdf) and [München](https://cdn.downloads.lomography.com/downloads/muenchen-development-guide.pdf) guides give development times, not density curves. |
+| Optik Oldschool OptiMono 100 and OptiColour 200 | [Optik Oldschool](https://www.optik-oldschool.com/products.json?limit=250) lists the films and processes. |
+| Ilford Delta 400 Professional Limited Edition | [Clearer base](https://kosmofoto.com/2026/09/harman-technology-releases-collectors-edition-of-delta-400-professional). Listed for negative processing. |
+| LomoChrome Classicolor 200 | [ISO 200 colour negative](https://kosmofoto.com/2026/03/lomography-releases-lomochrome-classicolor-in-110-format-and-simple-use-camera), including 110. |
+| Harman Switch Azure 125 | [Harman](https://www.harmanphoto.co.uk/amfile/file/download/file/1969/product/2229/) swaps the red and blue records deliberately. |
+| KONO! MOJO, OFFBEAT and BEBOP 200 | [KONO!](https://konomanufaktur.com/new) lists these as C-41 effect films. |
+| Reflx Lab PAN200 (127), PAN400 Gen2, Zarya 100 and 400 | [Reflx Lab](https://reflxlab.com/products.json?limit=250) lists D-76 for PAN200. [Agfa's Aviphot Pan 200 curves](https://www.freestylephoto.com/static/pdf/product_pdfs/rollei/Rollei_Superpan_Agfa_Aviphot_pan200_en.pdf) use G 74 c instead. No matching curves for the other three. |
+| Reflx Lab Diablo 100, 50D AHU (C-41), 100R (110) and Fortuna C200 | [Reflx Lab](https://reflxlab.com/products.json?limit=250) lists redscale, C-41, E-6 and C-41 respectively. The 5203 curve is for ECN-2, not the 50D AHU process. |
+
 ## Other names a stock is sold under
 
 Some films are sold under more than one name: renamed by their maker, or respooled and sold by
@@ -503,6 +518,8 @@ that too.
 | Kodak Ektacolor Pro 160, 400, 800 (2026) | Portra 160, 400, 800 | Not Kodak in so many words: the speeds, formats and Kodak's own wording match Portra's, and the press reports the same emulsions. 35mmc (October 2026) says neither company will confirm it. |
 | Kodak Ektapan 100, 400, P3200 (2026) | T-Max 100, 400, P3200 | The same: Kodak calls it a T-Grain emulsion and uses T-Max's wording and formats, but doesn't say it's T-Max. |
 | Silbersalz35 50D, 250D, 200T, 500T | Vision3 50D, 250D, 200T, 500T | Kodak's blog, https://www.kodak.com/en/motion/blog-post/silbersalz35/ |
+| Kosmo Foto Direktor | Eastman Double-X 5222 | [Kosmo Foto](https://kosmofoto.com/product/kosmo-foto-direktor-35mm/) identifies the stock as 5222, without a development time. |
+| Reflx Lab 250D (ECN-2) | Kodak Vision3 250D 5207 | Reflx Lab specifies 5207 and ECN-2 for [35mm](https://reflxlab.com/products/reflx-lab-250d-daylight-35mm-color-negative-film-ecn-2) and [120](https://reflxlab.com/products/reflx-lab-250d-color-negative-film-ecn-2-120). |
 | Reflx Lab 500T | Vision3 500T 5219 | Reflx Lab's product page. |
 | Harman Phoenix 125 | Phoenix 200 | HARMAN's own sheet: it prints Phoenix 200's chart (see "Stocks left out"). |
 | Elektra 100, Reflx Lab Pro 100 | Aerocolor IV 2460 | Their sellers' product pages (B&H for Elektra 100, Reflx Lab for Pro 100), not Kodak. Other rebrands, like SantaColor 100, only have blogs saying so, and aren't listed. |
