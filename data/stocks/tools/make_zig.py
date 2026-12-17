@@ -48,7 +48,7 @@ def sampled(c, indent):
 def entry_and_const(meta, reading):
     curves = reading["curves"]
     bw = meta["kind"] in BW
-    chans = ["bw", "bw", "bw"] if bw else ["r", "g", "b"]
+    chans = [meta.get("channel", "bw")] * 3 if bw else ["r", "g", "b"]
     d = [curves[ch]["derived"] for ch in chans]
     base = [x["base"] for x in d]
     gamma = [x["gamma"] for x in d]
@@ -78,7 +78,7 @@ def entry_and_const(meta, reading):
         const = None
     elif bw:
         const = (
-            f"    const {name}_curve = {sampled(curves['bw'], '    ').lstrip()};\n"
+            f"    const {name}_curve = {sampled(curves[chans[0]], '    ').lstrip()};\n"
             f"    const {name}: [3][]const Point = .{{ {name}_curve, {name}_curve, {name}_curve }};\n"
         )
     else:

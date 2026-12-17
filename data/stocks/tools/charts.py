@@ -481,6 +481,24 @@ VECTOR += [
 ]
 
 RASTER = [
+    # H-1-5222, p. 3. Only the short ticks along the bottom and left label the axes.
+    {
+        "id": "eastman_double_x",
+        "pdf": "EASTMAN-DOUBLE-X-technical-information.pdf",
+        "page": 3,
+        "dpi": 600,
+        "dpi2": 300,
+        "frame": (73.20, 105.21, 236.31, 268.00),
+        "x_ticks": _grid([-3, -2, -1, 0, 1], [73.20, 114.05, 154.90, 195.46, 236.31]),
+        "y_ticks": _grid([0, 1, 2, 3, 4], [268.00, 227.15, 186.60, 145.76, 105.21]),
+        "x_band": (264, 267),
+        "y_band": (74, 77),
+        "trace_x": (73.20, 181),
+        "order": ["t12", "t9", "t6_5", "t5", "t4"],
+        "curves": {"t12": {}, "t9": {}, "t6_5": {}, "t5": {}, "t4": {}},
+        "seed_x": 166,
+        "kind": "negative",
+    },
     # Fujicolor C200, AF3-0249E (May 2017): Status M, CN-16, daylight 1/125 s. Black curves,
     # blue above green above red; the chart image is 600 ppi.
     {

@@ -31,6 +31,7 @@ a, b, c, d = int((x0 - pad) * s), int((y0 - pad) * s), int((x1 + pad) * s), int(
 img = Image.fromarray((rgb[b:d, a:c] * 255).astype(np.uint8))
 dr = ImageDraw.Draw(img)
 col = {"r": (230, 0, 0), "g": (0, 170, 0), "b": (0, 0, 255), "bw": (220, 0, 220)}
+col.update(t4=(0, 110, 210), t5=(0, 160, 0), t6_5=(175, 0, 220), t9=(225, 120, 0), t12=(230, 0, 0))
 xa, xb = r["x_calibration"]["a"], r["x_calibration"]["b"]
 ya, yb = r["y_calibration"]["a"], r["y_calibration"]["b"]
 for ch, cv in r["curves"].items():
