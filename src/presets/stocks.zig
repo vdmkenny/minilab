@@ -97,6 +97,8 @@ pub const aliases = [_]Alias{
     .{ .name = "Silbersalz35 250D", .of = "Kodak Vision3 250D 5207", .source = silbersalz_source },
     .{ .name = "Silbersalz35 200T", .of = "Kodak Vision3 200T 5213", .source = silbersalz_source },
     .{ .name = "Silbersalz35 500T", .of = "Kodak Vision3 500T 5219", .source = silbersalz_source },
+    .{ .name = "Kosmo Foto Direktor", .of = "Eastman Double-X 5222", .source = "Kosmo Foto identifies Direktor as respooled Eastman 5222: https://kosmofoto.com/product/kosmo-foto-direktor-35mm/" },
+    .{ .name = "Reflx Lab 250D (ECN-2)", .of = "Kodak Vision3 250D 5207", .source = "Reflx Lab lists fresh 5207 with rem-jet intact and ECN-2 processing for both 35mm and 120" },
     .{ .name = "Reflx Lab 500T", .of = "Kodak Vision3 500T 5219", .source = "Reflx Lab's product page: \"Respooled from fresh 65mm Vision3\" 500T, rem-jet left on" },
     .{ .name = "Harman Phoenix 125", .of = "Harman Phoenix 200", .source = "HARMAN's Phoenix 125 data sheet (H26, August 2026) prints the same characteristic curves as Phoenix 200's: traced the same way, they agree within 0.003 D, with the same gammas to 0.001" },
     .{ .name = "Elektra 100", .of = "Kodak Aerocolor IV 2460", .source = "B&H's product page describes it as re-spooled Kodak Aerocolor IV (a retailer, not Kodak)" },

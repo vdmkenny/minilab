@@ -132,9 +132,17 @@ pub const StockChoice = struct {
     preset: ?*const minilab.stocks.Stock = null,
 };
 
-/// Common stocks whose makers don't publish the numbers for a preset. You can still name a roll
-/// after them.
+/// Stocks without a preset for this emulsion and process. You can still name a roll after them.
 const unmeasured = [_]StockChoice{
+    .{ .name = "Reflx Lab PAN200 (127)", .kind = .bw_negative },
+    .{ .name = "Lucky Yingzhe 100", .kind = .bw_negative },
+    .{ .name = "Lomography Mirage Kino 12", .kind = .bw_negative },
+    .{ .name = "Lomography München Kino 400", .kind = .bw_negative },
+    .{ .name = "Optik Oldschool OptiMono 100", .kind = .bw_negative },
+    .{ .name = "Reflx Lab PAN400 Gen2", .kind = .bw_negative },
+    .{ .name = "Zarya 100", .kind = .bw_negative },
+    .{ .name = "Zarya 400", .kind = .bw_negative },
+    .{ .name = "Ilford Delta 400 Professional Limited Edition", .kind = .bw_negative },
     .{ .name = "Kentmere Pan 100", .kind = .bw_negative },
     .{ .name = "Kentmere Pan 200", .kind = .bw_negative },
     .{ .name = "Kentmere Pan 400", .kind = .bw_negative },
@@ -149,11 +157,21 @@ const unmeasured = [_]StockChoice{
     .{ .name = "Kodak ColorPlus 200", .kind = .colour_negative },
     .{ .name = "Kodak Kodacolor 100", .kind = .colour_negative },
     .{ .name = "Kodak Kodacolor 200", .kind = .colour_negative },
+    .{ .name = "Harman Switch Azure 125", .kind = .colour_negative },
+    .{ .name = "Reflx Lab Diablo 100", .kind = .colour_negative },
+    .{ .name = "KONO! MOJO 200", .kind = .colour_negative },
+    .{ .name = "KONO! OFFBEAT 200", .kind = .colour_negative },
+    .{ .name = "KONO! BEBOP 200", .kind = .colour_negative },
+    .{ .name = "Reflx Lab 50D AHU (C-41)", .kind = .colour_negative },
+    .{ .name = "Fortuna C200", .kind = .colour_negative },
+    .{ .name = "LomoChrome Classicolor 200", .kind = .colour_negative },
+    .{ .name = "Optik Oldschool OptiColour 200", .kind = .colour_negative },
     .{ .name = "Harman Phoenix II", .kind = .colour_negative },
     .{ .name = "CineStill 400D", .kind = .colour_negative },
     .{ .name = "Lomography Color Negative 100", .kind = .colour_negative },
     .{ .name = "Lomography Color Negative 400", .kind = .colour_negative },
     .{ .name = "Lomography Color Negative 800", .kind = .colour_negative },
+    .{ .name = "Reflx Lab 100R (110)", .kind = .colour_positive },
     .{ .name = "Lucky C200", .kind = .colour_negative },
     .{ .name = "Lucky C400", .kind = .colour_negative },
 };
@@ -332,6 +350,17 @@ test "frames are numbered from 01" {
     try std.testing.expectEqualStrings("01", frameNumber(0));
     try std.testing.expectEqualStrings("12", frameNumber(11));
     try std.testing.expectEqualStrings("Roll 002 / 03", rollFrame("Roll 002", 2));
+}
+
+test "respooled films use the stated stock and process" {
+    const daylight = findStock("Reflx Lab 250D (ECN-2)") orelse return error.MissingStock;
+    try std.testing.expectEqual(minilab.stocks.named("Kodak Vision3 250D 5207").?, daylight.preset.?);
+    const direktor = findStock("Kosmo Foto Direktor") orelse return error.MissingStock;
+    try std.testing.expectEqual(minilab.stocks.named("Eastman Double-X 5222").?, direktor.preset.?);
+    const ahu = findStock("Reflx Lab 50D AHU (C-41)") orelse return error.MissingStock;
+    try std.testing.expect(ahu.preset == null);
+    try std.testing.expectEqual(develop.FilmKind.colour_negative, ahu.kind);
+    try std.testing.expectEqual(develop.FilmKind.colour_positive, findStock("Reflx Lab 100R (110)").?.kind);
 }
 
 test "stocks are listed by film type, with the last choice after them" {
