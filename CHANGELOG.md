@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.11.0](https://github.com/vdmkenny/minilab/compare/v0.10.2...v0.11.0) (2026-12-17)
+
+
+### Features
+
+* Add film stock names and two verified aliases ([#150](https://github.com/vdmkenny/minilab/issues/150)) ([b29a067](https://github.com/vdmkenny/minilab/commit/b29a067dae0e53284ec140da95c1b284e2193432))
+* Add five D-96 curves for Eastman Double-X 5222 ([#151](https://github.com/vdmkenny/minilab/issues/151)) ([d8b4eac](https://github.com/vdmkenny/minilab/commit/d8b4eac1ec8e85bb8015e275a93e5685eb2c75a1))
+* Group film stocks by brand and development variant ([#152](https://github.com/vdmkenny/minilab/issues/152)) ([2cbef77](https://github.com/vdmkenny/minilab/commit/2cbef77451bac75c766f162dba9a09ea27b12ed8))
+* Rename rolls in the details editor ([#147](https://github.com/vdmkenny/minilab/issues/147)) ([c0addb6](https://github.com/vdmkenny/minilab/commit/c0addb6c7105d53f459fcd07ee25a08e54b00821))
+
 ## [0.10.2](https://github.com/vdmkenny/minilab/compare/v0.10.1...v0.10.2) (2026-11-28)
 
 
