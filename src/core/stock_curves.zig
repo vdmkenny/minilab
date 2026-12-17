@@ -184,6 +184,25 @@ fn testStock(curve: []const stocks.Point, gamma: f32) stocks.Stock {
     };
 }
 
+test "Double-X keeps its untimed preset and separates the five D-96 curves" {
+    const original = stocks.named("Eastman Double-X 5222").?;
+    try std.testing.expectEqual(@as(f32, 0.65), original.gamma.?[0]);
+    try std.testing.expect(original.curves == null);
+    const times = [_][]const u8{ "4", "5", "6.5", "9", "12" };
+    const stated = [_]f32{ 0.50, 0.56, 0.66, 0.84, 1.05 };
+    var top: f32 = 0;
+    inline for (times, stated) |minutes, gamma| {
+        const stock = stocks.named("Eastman Double-X 5222 (" ++ minutes ++ " min)") orelse return error.MissingStock;
+        try std.testing.expectEqual(stocks.Kind.bw_negative, stock.kind);
+        try std.testing.expectEqual(@as([3]f32, @splat(gamma)), stock.gamma.?);
+        const curves = of(stock.*, @splat(1)) orelse return error.MissingCurve;
+        try std.testing.expect(curves.top[0] > top);
+        top = curves.top[0];
+        try std.testing.expectEqual(curves.values[0], curves.values[1]);
+        try std.testing.expectEqual(curves.values[0], curves.values[2]);
+    }
+}
+
 test "a straight curve changes nothing" {
     var line: [21]stocks.Point = undefined;
     for (&line, 0..) |*p, i| {

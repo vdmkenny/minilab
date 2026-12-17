@@ -200,6 +200,24 @@ STOCKS = [
         "after_const": "kodak_t_max_400",
         "source": "Kodak Alaris F-4001 (March 2018), diffuse visual; KODAK PROFESSIONAL T-MAX Developer, small tank, 12 min, 20 °C (the table's starting point for EI 3200); curve read for minilab from the vector drawing in the PDF; log H in lux-seconds. The curve leaves the chart at density 3.0. The July 2018 and April 2019 editions print an older set of curves (8, 9, 11 and 13 min), none at a table time",
     },
+    *[
+        {
+            "name": f"Eastman Double-X 5222 ({minutes} min)",
+            "maker": "Kodak",
+            "kind": "bw_negative",
+            "iso": 250,
+            "reading": "eastman_double_x",
+            "channel": "t" + minutes.replace(".", "_"),
+            "const": "eastman_double_x_" + minutes.replace(".", "_") + "min",
+            "stated_gamma": gamma,
+            "after": "Eastman Double-X 5222" + (f" ({previous} min)" if previous else ""),
+            "source": f"Kodak H-1-5222 (March 2026), p. 3, D-96, {minutes} min, 21 °C, Status M blue, daylight 1/50 s. Gamma {gamma} as printed. Curve read from the 250 ppi image, log H in lux-seconds. The toe does not establish base plus fog",
+        }
+        for minutes, gamma, previous in [
+            ("4", "0.50", None), ("5", "0.56", "4"), ("6.5", "0.66", "5"),
+            ("9", "0.84", "6.5"), ("12", "1.05", "9"),
+        ]
+    ],
     {
         "name": "Ilford Ortho Plus",
         "maker": "Ilford",
