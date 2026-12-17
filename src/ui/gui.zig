@@ -667,41 +667,6 @@ pub fn indexIn(comptime T: type, choices: []const T, value: T) usize {
     return std.mem.indexOfScalar(T, choices, value) orelse choices.len;
 }
 
-/// What's typed into the open searchable drop-down. Only one can be open at a time.
-var search_buffer: [64:0]u8 = @splat(0);
-
-/// A drop-down of `items` with a search field at the top, for long lists such as film stocks.
-/// An item matches when it contains every word typed, ignoring case. Enter picks the first match.
-/// Returns the chosen index when it changes.
-pub fn searchCombo(id: [:0]const u8, items: []const []const u8, chosen: usize, width: f32, hint: [:0]const u8) ?usize {
-    if (!beginCombo(id, if (chosen < items.len) items[chosen] else "", width, .tall)) return null;
-    defer endCombo();
-    if (c.ImGui_IsWindowAppearing()) {
-        search_buffer = @splat(0);
-        c.ImGui_SetKeyboardFocusHere();
-    }
-    c.ImGui_SetNextItemWidth(-std.math.floatMin(f32));
-    const entered = c.ImGui_InputTextWithHint("##search", hint.ptr, &search_buffer, search_buffer.len + 1, c.ImGuiInputTextFlags_EnterReturnsTrue);
-    const query = std.mem.sliceTo(&search_buffer, 0);
-    var picked: ?usize = null;
-    var first: ?usize = null;
-    for (items, 0..) |item, i| {
-        if (!matchesWords(item, query)) continue;
-        if (first == null) first = i;
-        c.ImGui_PushIDInt(@intCast(i));
-        if (c.ImGui_SelectableEx(print("{s}", .{item}).ptr, i == chosen, 0, vec2(0, 0))) picked = i;
-        c.ImGui_PopID();
-    }
-    if (first == null) textColored(theme.colors.text_tertiary, i18n.t.gui.no_matches);
-    if (entered and picked == null) {
-        if (first) |i| {
-            picked = i;
-            c.ImGui_CloseCurrentPopup();
-        }
-    }
-    return picked;
-}
-
 test "Tab completes to the first suggestion that starts with what's typed" {
     const suggestions = [_][]const u8{ "Pentax MX", "Pentax 67", "Nikon F3" };
     try std.testing.expectEqualStrings("Pentax MX", completionOf(&suggestions, "pen").?);
@@ -711,7 +676,7 @@ test "Tab completes to the first suggestion that starts with what's typed" {
 }
 
 /// Whether every space-separated word of `query` appears in `item`, ignoring case.
-fn matchesWords(item: []const u8, query: []const u8) bool {
+pub fn matchesWords(item: []const u8, query: []const u8) bool {
     var words = std.mem.tokenizeScalar(u8, query, ' ');
     while (words.next()) |word| {
         if (!containsIgnoreCase(item, word)) return false;

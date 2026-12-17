@@ -8,6 +8,7 @@ const minilab = @import("minilab");
 const gui = @import("../ui/gui.zig");
 const theme = @import("../ui/theme.zig");
 const fonts = @import("../ui/fonts.zig");
+const stock_picker = @import("stock_picker.zig");
 const labels = @import("labels.zig");
 const Icon = @import("../ui/icons.zig").Icon;
 const i18n = @import("../i18n/i18n.zig");
@@ -2067,13 +2068,9 @@ fn drawStock(state: *State, gpa: std.mem.Allocator, io: std.Io, library: *Librar
     const frame = &state.frame.?;
     var buffer: [labels.stock_choices.len + 1][]const u8 = undefined;
     const names = labels.stockNames(frame.settings.kind, i18n.t.common.none, &buffer);
-    var chosen: usize = names.len - 1;
-    if (info.stock) |stock| {
-        for (names[0 .. names.len - 1], 0..) |name, i| if (std.mem.eql(u8, name, stock)) {
-            chosen = i;
-        };
-    }
-    if (gui.searchCombo("stock", names, chosen, 0, i18n.t.develop.search_stocks)) |picked| {
+    const chosen = stock_picker.current(names, info.stock);
+    const preview = info.stock orelse names[names.len - 1];
+    if (stock_picker.draw(names, chosen, preview, i18n.t.develop.search_stocks)) |picked| {
         info.stock = if (picked < names.len - 1) names[picked] else null;
         library.rolls.items[r].saveInfo(io) catch |err| std.log.err("can't save the roll: {t}", .{err});
         state.applyStock(gpa, io, library, r);
