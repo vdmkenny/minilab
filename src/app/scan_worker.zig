@@ -77,7 +77,11 @@ pub const Job = union(enum) {
     open: usize,
     preview: scan.Request,
     /// Scan these, in order. The thread owns the slice once it's submitted.
-    frames: []FrameJob,
+    frames: struct {
+        jobs: []FrameJob,
+        /// Owned roll path for spooling native files before creating a working image.
+        roll_path: ?[]u8 = null,
+    },
     /// Use these changes to raw setup from now on, from the scanner settings. The thread owns
     /// them once they're submitted.
     raw: scan.Owned(scan.RawSetting),
@@ -134,6 +138,8 @@ pub const Scanned = struct {
     /// The scan as a 16-bit binary PPM.
     ppm: []u8,
     dpi: f32,
+    /// Native TIFFs are on disk, not held alongside this working image in memory.
+    native: ?minilab.roll.NativeArchive = null,
     /// The frame within the scan.
     crop: image.Area,
     /// Whether the crop was found again on this scan, rather than carried over from the preview.
@@ -143,6 +149,7 @@ pub const Scanned = struct {
 
     pub fn deinit(scanned: *Scanned, gpa: std.mem.Allocator) void {
         gpa.free(scanned.ppm);
+        if (scanned.native) |*archive| archive.deinit(gpa);
         if (scanned.infrared) |*plane| plane.deinit(gpa);
         scanned.* = undefined;
     }
@@ -356,9 +363,9 @@ pub const Worker = struct {
                     .area = picture.area,
                 } });
             },
-            .frames => |list| {
-                defer gpa.free(list);
-                worker.scanQueue(library, list);
+            .frames => |queue| {
+                defer freeJob(gpa, job);
+                worker.scanQueue(library, queue.jobs, queue.roll_path);
             },
             .raw => unreachable,
         }
@@ -410,7 +417,7 @@ pub const Worker = struct {
         return with;
     }
 
-    fn scanQueue(worker: *Worker, library: *scan.Library, list: []FrameJob) void {
+    fn scanQueue(worker: *Worker, library: *scan.Library, list: []FrameJob, roll_path: ?[]const u8) void {
         const gpa = worker.gpa;
         for (list) |job| {
             if (worker.cancel.load(.acquire)) {
@@ -438,7 +445,7 @@ pub const Worker = struct {
                 continue;
             }
             worker.post(.{ .frame_checking = job.index });
-            const scanned = finish(gpa, job, &picture) catch |err| {
+            const scanned = finish(gpa, worker.io, job, &picture, roll_path) catch |err| {
                 worker.post(.{ .frame_failed = .{ .index = job.index, .err = err } });
                 continue;
             };
@@ -466,10 +473,24 @@ fn sameDevice(devices: []const scan.Device, old: scan.Device) ?usize {
 /// Turns a frame's scan into what the roll keeps: its PPM bytes, the crop and its infrared pass,
 /// which it takes from `picture`. If the frame was detected rather than placed by hand, the crop is
 /// found again on this scan.
-fn finish(gpa: std.mem.Allocator, job: FrameJob, picture: *scan.Image) !Scanned {
+fn finish(gpa: std.mem.Allocator, io: std.Io, job: FrameJob, picture: *scan.Image, roll_path: ?[]const u8) !Scanned {
+    var native: ?minilab.roll.NativeArchive = null;
+    errdefer if (native) |*archive| archive.deinit(gpa);
+    if (picture.dpi[0] != picture.dpi[1]) {
+        // Close and release each encoded native TIFF before allocating the working image.
+        native = try minilab.roll.NativeArchive.write(gpa, io, roll_path orelse return error.NativeDirectoryRequired, picture.scan, picture.infrared, picture.dpi);
+        const working = try image.squarePixels(gpa, picture.scan, picture.dpi);
+        picture.scan.deinit(gpa);
+        picture.scan = working;
+        if (picture.infrared) |*plane| {
+            const working_plane = try image.squarePixels(gpa, plane.*, picture.dpi);
+            plane.deinit(gpa);
+            plane.* = working_plane;
+        }
+        picture.dpi = @splat(@max(picture.dpi[0], picture.dpi[1]));
+    }
     const whole = picture.scan;
     const px_per_mm = [2]f32{ picture.dpi[0] / minilab.formats.mm_per_inch, picture.dpi[1] / minilab.formats.mm_per_inch };
-    // Where the preview says the crop is, in this scan's pixels.
     const planned = toPixels(job.crop, picture.area, px_per_mm, whole.width, whole.height);
     var crop = planned;
     var refined = false;
@@ -480,14 +501,20 @@ fn finish(gpa: std.mem.Allocator, job: FrameJob, picture: *scan.Image) !Scanned 
         }
     }
     const ppm = try minilab.pnm.write(gpa, u16, whole);
-    defer picture.infrared = null;
+    // The event owns the working pixels as PPM. Do not keep another full RGB allocation until
+    // the window has decoded and stored that PPM, or while the worker starts another frame.
+    picture.scan.deinit(gpa);
+    picture.scan = .{ .width = 0, .height = 0, .pixels = &.{} };
+    const plane_to_keep = picture.infrared;
+    picture.infrared = null;
     return .{
         .index = job.index,
         .ppm = ppm,
+        .native = native,
         .dpi = picture.dpi[0],
         .crop = crop,
         .refined = refined,
-        .infrared = picture.infrared,
+        .infrared = plane_to_keep,
     };
 }
 
@@ -566,7 +593,10 @@ pub fn inset(area: image.Area, share: f32, width: usize, height: usize) image.Ar
 
 fn freeJob(gpa: std.mem.Allocator, job: Job) void {
     switch (job) {
-        .frames => |list| gpa.free(list),
+        .frames => |queue| {
+            gpa.free(queue.jobs);
+            if (queue.roll_path) |path| gpa.free(path);
+        },
         .raw => |owned| {
             var dropped = owned;
             dropped.deinit();
@@ -628,7 +658,7 @@ test "the scan thread's jobs preview and scan frames on SANE's test backend" {
             .refine = .{ .format = formats_for_test.format(), .kind = .negative, .axis = .y, .inset = 0 },
         };
     }
-    worker.handle(.{ .frames = list });
+    worker.handle(.{ .frames = .{ .jobs = list } });
     var done: usize = 0;
     while (worker.take()) |taken| {
         var event = taken;
@@ -710,3 +740,66 @@ test "a scanner switched off and on is found again, under a new name if it has o
 }
 
 const formats_for_test = minilab.formats.Standard.@"135_full_frame";
+
+test "rectangular capture spools native pixels and releases RGB before posting working pixels" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const folder = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(folder);
+    const original = try image.Scan.init(gpa, 2, 3);
+    for (original.pixels) |*pixel| pixel.* = .{ 1000, 30000, 60000 };
+    const area: scan.Area = .{ .x = 0, .y = 0, .width = 25.4 * 2 / 6400.0, .height = 25.4 * 3 / 9600.0 };
+    const job: FrameJob = .{ .index = 0, .request = .{ .source = .transparency, .dpi = 6400, .dpi_y = 9600 }, .crop = area, .refine = null };
+    var captured: scan.Image = .{ .scan = original, .depth = .sixteen, .dpi = .{ 6400, 9600 }, .area = area };
+    defer captured.deinit(gpa);
+    var event: Event = .{ .frame_done = try finish(gpa, io, job, &captured, folder) };
+    defer event.deinit(gpa);
+    const done = event.frame_done;
+    try std.testing.expectEqual(@as(f32, 9600), done.dpi);
+    try std.testing.expectEqual([2]f32{ 6400, 9600 }, done.native.?.dpi);
+    try std.testing.expectEqual(@as(usize, 0), captured.scan.pixels.len);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, done.native.?.rgb, gpa, .limited(1 << 20));
+    defer gpa.free(bytes);
+    var native = try minilab.codecs.tiff.read(gpa, bytes);
+    defer native.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 2), native.scan.width);
+    try std.testing.expectEqual(@as(usize, 3), native.scan.height);
+    for (native.scan.pixels) |pixel| try std.testing.expectEqual([3]u16{ 1000, 30000, 60000 }, pixel);
+    var working = try minilab.pnm.read(gpa, done.ppm);
+    defer working.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 3), working.width);
+    try std.testing.expectEqual(@as(usize, 3), working.height);
+}
+
+test "rectangular infrared is spooled natively before handing over a square working plane" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const folder = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(folder);
+    const rgb = try image.Scan.init(gpa, 2, 3);
+    @memset(rgb.pixels, .{ 1200, 2200, 3200 });
+    const plane = try image.Plane.init(gpa, 2, 3);
+    @memset(plane.pixels, .{45000});
+    const area: scan.Area = .{ .x = 0, .y = 0, .width = 0.01, .height = 0.01 };
+    var captured: scan.Image = .{ .scan = rgb, .infrared = plane, .depth = .sixteen, .dpi = .{ 6400, 9600 }, .area = area };
+    defer captured.deinit(gpa);
+    const job: FrameJob = .{ .index = 0, .request = .{ .source = .transparency, .dpi = 6400, .dpi_y = 9600, .infrared = true }, .crop = area, .refine = null };
+    var done = try finish(gpa, io, job, &captured, folder);
+    defer done.deinit(gpa);
+    try std.testing.expect(captured.infrared == null);
+    try std.testing.expectEqual(@as(usize, 0), captured.scan.pixels.len);
+    try std.testing.expectEqual(@as(usize, 3), done.infrared.?.width);
+    try std.testing.expectEqual(@as(usize, 3), done.infrared.?.height);
+    try std.testing.expectEqual(@as(u16, 45000), done.infrared.?.pixels[4][0]);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, done.native.?.ir.?, gpa, .limited(1 << 20));
+    defer gpa.free(bytes);
+    var native = try minilab.codecs.tiff.readPlane(gpa, bytes);
+    defer native.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 2), native.width);
+    try std.testing.expectEqual(@as(usize, 3), native.height);
+    try std.testing.expectEqual(@as(u16, 45000), native.pixels[4][0]);
+}
